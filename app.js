@@ -32,6 +32,15 @@ const fmt = {
   month: (y, m) => new Date(y, m, 1).toLocaleDateString('nl-NL', { month: 'long', year: 'numeric' }),
   monthShort: (m) => new Date(2000, m, 1).toLocaleDateString('nl-NL', { month: 'short' }).replace('.', ''),
 };
+/** Consumption as chosen in the app (sent along with the data): "5,3 l/100 km" or "1 op 18,9 km". */
+const consPerLiter = () => DATA?.header?.consumption === 'kml';
+const cons = (l100) => (consPerLiter() ? `1 op ${fmt.num(100 / l100, 1)} km` : `${fmt.num(l100, 1)} l/100 km`);
+/** Figure for charts in the chosen unit (km per litre: higher is better). */
+const consVal = (l100) => (consPerLiter() ? 100 / l100 : l100);
+const consUnit = () => (consPerLiter() ? 'km per liter' : 'l/100 km');
+/** Big figure: value and unit apart. */
+const consParts = (l100) => (consPerLiter() ? [`1 op ${fmt.num(100 / l100, 1)}`, 'km'] : [fmt.num(l100, 1), 'l/100 km']);
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
@@ -545,7 +554,7 @@ function tripRow(t) {
     <td class="num">${fmt.clock(t.totalTimeS)}</td>
     <td class="num">${fmt.kmh(t.avgMovingKmh)} <span class="muted">km/u</span></td>
     <td class="num">${fmt.kmh(t.maxSpeedKmh)} <span class="muted">km/u</span></td>
-    <td class="num">${t.estL100 != null ? `${fmt.num(t.estL100, 1)} <span class="muted">l/100</span>` : '<span class="muted">–</span>'}</td>
+    <td class="num">${t.estL100 != null ? (consPerLiter() ? `1 op ${fmt.num(100 / t.estL100, 1)} <span class="muted">km</span>` : `${fmt.num(t.estL100, 1)} <span class="muted">l/100</span>`) : '<span class="muted">–</span>'}</td>
     <td class="num">${t.score != null ? `<span class="pill">${t.score}</span>` : '<span class="muted">–</span>'}</td>
     <td>${t.weather ? `${esc(t.weather)}${t.temperatureC != null ? ` <span class="muted">${fmt.num(t.temperatureC)}°</span>` : ''}` : '<span class="muted">–</span>'}</td>
   </tr>`;
@@ -906,7 +915,7 @@ function viewTrip(arg) {
       if (!e) return '';
       const avg = fuelEstimates().overall;
       const diff = avg ? Math.round((e.l100 / avg - 1) * 100) : 0;
-      return kv('Verbruik (berekend)', `≈ ${fmt.num(e.l100, 1)} l/100 km · ${fmt.num(e.liters, 2)} l${e.euros != null ? ` · € ${fmt.num(e.euros, 2)}` : ''}`)
+      return kv('Verbruik (berekend)', `≈ ${cons(e.l100)} · ${fmt.num(e.liters, 2)} l${e.euros != null ? ` · € ${fmt.num(e.euros, 2)}` : ''}`)
         + (avg ? kv('Tegenover je gemiddelde', diff <= -3 ? `${-diff}% zuiniger` : diff >= 3 ? `${diff}% meer` : 'gemiddeld') : '');
     })()}
     ${kv('Nieuwe wegen', t.newRoadKm != null ? `${fmt.km(t.newRoadKm * 1000)} km` : null)}
@@ -1252,16 +1261,16 @@ function fuelTripPanels(p, trips) {
   for (let y = start[0], m = start[1]; y < end[0] || (y === end[0] && m <= end[1]); m === 11 ? (y++, m = 0) : m++) {
     const mt = trips.filter((t) => t.year === y && t.month === m);
     const v = l100Of(mt);
-    months.push({ value: v ?? 0, label: fmt.monthShort(m), tip: `<b>${esc(cap(fmt.month(y, m)))}</b> · ${v != null ? `${fmt.num(v, 1)} l/100 km` : 'geen ritten'} · ${mt.length} ritten` });
+    months.push({ value: v != null ? consVal(v) : 0, label: fmt.monthShort(m), tip: `<b>${esc(cap(fmt.month(y, m)))}</b> · ${v != null ? cons(v) : 'geen ritten'} · ${mt.length} ritten` });
   }
   const periodAvg = l100Of(trips);
   const mp = document.createElement('section');
   mp.className = 'panel';
   mp.innerHTML = `<div class="panel-head"><h2 class="label">Verbruik per maand, per rit berekend</h2><div class="spacer"></div>
-    ${periodAvg != null ? `<span class="legend"><span><i style="background:var(--yellow)"></i>gemiddeld ${fmt.num(periodAvg, 1)} l/100 km</span></span>` : ''}</div>
+    ${periodAvg != null ? `<span class="legend"><span><i style="background:var(--yellow)"></i>gemiddeld ${cons(periodAvg)}</span></span>` : ''}</div>
     <div class="chart" id="fuel-est-months"></div><p class="muted" style="font-size:13px;margin:10px 0 0">${note}</p>`;
   p.appendChild(mp);
-  svgBars($('#fuel-est-months', mp), months, { avg: periodAvg, fmtAxis: (v) => fmt.num(v, v < 10 ? 1 : 0), labelEvery: Math.ceil(months.length / 12) });
+  svgBars($('#fuel-est-months', mp), months, { avg: periodAvg != null ? consVal(periodAvg) : null, fmtAxis: (v) => fmt.num(v, v < 10 ? 1 : 0), labelEvery: Math.ceil(months.length / 12) });
 
   // Kind of trip + routes
   const kinds = TRIP_KINDS.map(([label, test]) => {
@@ -1269,21 +1278,21 @@ function fuelTripPanels(p, trips) {
     return [label, l100Of(g), g.reduce((s, t) => s + t.distanceM, 0) / 1000];
   }).filter((r) => r[1] != null);
   const totalKm = kinds.reduce((s, r) => s + r[2], 0) || 1;
-  const maxK = Math.max(...kinds.map((r) => r[1]), 1);
+  const maxK = Math.max(...kinds.map((r) => consVal(r[1])), 1);
   const groups = routeGroups(trips).slice(0, 5);
   const row = document.createElement('div');
   row.className = 'grid g2';
   row.innerHTML = `<section class="panel"><h2 class="label">Soort rit</h2>
       ${kinds.map(([label, v, km]) => `<div class="hbar"><span>${esc(label)}<br><span class="muted" style="font-size:11px">${fmt.num((km / totalKm) * 100)}% van je km</span></span>
-        <div class="track"><div class="fill" style="width:${(v / maxK) * 100}%"></div></div><span class="n" style="color:var(--text);font-weight:600">${fmt.num(v, 1)} l</span></div>`).join('')}
-      <p class="muted" style="font-size:12px;margin:8px 0 0">l/100 km; gemiddelde snelheid in beweging: stad &lt; 45, snelweg &gt; 75 km/u.</p></section>
+        <div class="track"><div class="fill" style="width:${(consVal(v) / maxK) * 100}%"></div></div><span class="n" style="color:var(--text);font-weight:600">${fmt.num(consVal(v), 1)}</span></div>`).join('')}
+      <p class="muted" style="font-size:12px;margin:8px 0 0">${consUnit()}; gemiddelde snelheid in beweging: stad &lt; 45, snelweg &gt; 75 km/u.</p></section>
     <section class="panel"><h2 class="label">Vaste ritten</h2>
       ${groups.length ? groups.map((g) => {
         const v = l100Of(g);
         const eur = g.map((t) => est.byTrip.get(t.id)?.euros).filter((x) => x != null);
         const best = g.filter((t) => est.byTrip.has(t.id)).sort((a, b) => est.byTrip.get(a.id).l100 - est.byTrip.get(b.id).l100)[0];
-        return `<div class="kv"><a class="k" href="#/rit/${best?.id ?? g[0].id}" style="color:var(--text)">${esc(g[0].label ?? 'Vaste rit')}<br><span class="muted" style="font-size:12px">${g.length}× · zuinigste ${best ? fmt.num(est.byTrip.get(best.id).l100, 1) : '–'} l/100 km</span></a>
-          <span class="v">${v != null ? `${fmt.num(v, 1)} l/100 km` : '–'}${eur.length ? `<br><span class="muted" style="font-size:12px;font-weight:400">€ ${fmt.num(eur.reduce((a, b) => a + b, 0) / eur.length, 2)} per rit</span>` : ''}</span></div>`;
+        return `<div class="kv"><a class="k" href="#/rit/${best?.id ?? g[0].id}" style="color:var(--text)">${esc(g[0].label ?? 'Vaste rit')}<br><span class="muted" style="font-size:12px">${g.length}× · zuinigste ${best ? cons(est.byTrip.get(best.id).l100) : '–'}</span></a>
+          <span class="v">${v != null ? cons(v) : '–'}${eur.length ? `<br><span class="muted" style="font-size:12px;font-weight:400">€ ${fmt.num(eur.reduce((a, b) => a + b, 0) / eur.length, 2)} per rit</span>` : ''}</span></div>`;
       }).join('') : '<p class="muted">Nog geen route die je drie keer of vaker reed.</p>'}</section>`;
   p.appendChild(row);
 
@@ -1292,7 +1301,7 @@ function fuelTripPanels(p, trips) {
   if (ranked.length >= 4) {
     const list = (arr) => arr.map((t) => `<div class="kv"><a class="k" href="#/rit/${t.id}" style="color:var(--text)">${esc(t.label ?? 'Rit')}<br>
       <span class="muted" style="font-size:12px">${esc(fmt.dateShort(t.startTime))} · ${fmt.km(t.distanceM)} km · gem. ${fmt.kmh(t.avgMovingKmh)} km/u</span></a>
-      <span class="v">${fmt.num(est.byTrip.get(t.id).l100, 1)} l/100 km</span></div>`).join('');
+      <span class="v">${cons(est.byTrip.get(t.id).l100)}</span></div>`).join('');
     p.insertAdjacentHTML('beforeend', `<div class="grid g2">
       <section class="panel"><h2 class="label">Zuinigste ritten</h2>${list(ranked.slice(0, 5))}</section>
       <section class="panel"><h2 class="label">Minst zuinige ritten</h2>${list(ranked.slice(-5).reverse())}</section>
@@ -1427,7 +1436,7 @@ function viewFuel() {
     const official = DATA.car?.consumptionL100;
 
     p.insertAdjacentHTML('beforeend', `<div class="grid g4">
-      ${stat('Verbruik', avg != null ? fmt.num(avg, 1) : '–', avg != null ? 'l/100 km' : '', intervals.length
+      ${stat('Verbruik', avg != null ? consParts(avg)[0] : '–', avg != null ? consParts(avg)[1] : '', intervals.length
         ? `over ${fmt.num(intervals.reduce((a, i) => a + i.km, 0))} km · ${intervals.length} ${intervals.length === 1 ? 'tank' : 'tanks'}` : 'na de volgende volle tank')}
       ${stat('Literprijs', s.lastPrice != null ? `€ ${fmt.num(s.lastPrice, 3)}` : '–', '', avgPrice != null ? `gemiddeld € ${fmt.num(avgPrice, 3)}` : '')}
       ${stat('Per km', perKm != null ? fmt.num(perKm * 100, 1) : '–', perKm != null ? 'ct' : '', perKm != null ? 'bij je gemiddelde verbruik en de laatste prijs' : '')}
@@ -1438,15 +1447,15 @@ function viewFuel() {
     const per = document.createElement('section');
     per.className = 'panel';
     per.innerHTML = `<div class="panel-head"><h2 class="label">Verbruik per tank</h2><div class="spacer"></div>
-      ${avg != null ? `<span class="legend"><span><i style="background:var(--yellow)"></i>gemiddeld ${fmt.num(avg, 1)} l/100 km${official ? ` · opgave ${fmt.num(official, 1)}` : ''}</span></span>` : ''}</div>
+      ${avg != null ? `<span class="legend"><span><i style="background:var(--yellow)"></i>gemiddeld ${cons(avg)}${official ? ` · opgave ${cons(official)}` : ''}</span></span>` : ''}</div>
       <div class="chart" id="fuel-tanks"></div>`;
     p.appendChild(per);
     if (intervals.length) {
       svgBars($('#fuel-tanks', per), intervals.map((i) => ({
-        value: i.l100,
+        value: consVal(i.l100),
         label: fmt.dateShort(i.endTime).replace(/ \d{4}$/, ''),
-        tip: `<b>${esc(fmt.dateShort(i.endTime))}</b> · ${fmt.num(i.l100, 1)} l/100 km · ${fmt.num(i.km)} km · ${fmt.num(i.liters, 1)} l`,
-      })), { avg, fmtAxis: (v) => fmt.num(v, v < 10 ? 1 : 0), labelEvery: Math.ceil(intervals.length / 12) });
+        tip: `<b>${esc(fmt.dateShort(i.endTime))}</b> · ${cons(i.l100)} · ${fmt.num(i.km)} km · ${fmt.num(i.liters, 1)} l`,
+      })), { avg: avg != null ? consVal(avg) : null, fmtAxis: (v) => fmt.num(v, v < 10 ? 1 : 0), labelEvery: Math.ceil(intervals.length / 12) });
     } else {
       $('#fuel-tanks', per).innerHTML = '<p class="muted">Je verbruik verschijnt na twee volle tanks met ritten ertussen.</p>';
     }
@@ -1510,7 +1519,7 @@ function viewFuel() {
             <td class="num">${fmt.num(f.liters, 2)} <span class="muted">l</span></td>
             <td class="num">€ ${fmt.num(f.euros, 2)}</td>
             <td class="num">€ ${fmt.num(f.liters > 0 ? f.euros / f.liters : 0, 3)}</td>
-            <td class="num">${iv ? `${fmt.num(iv.l100, 1)} <span class="muted">l/100 km</span>` : '<span class="muted">–</span>'}</td>
+            <td class="num">${iv ? cons(iv.l100) : '<span class="muted">–</span>'}</td>
             <td>${f.full === false ? '<span class="muted">deels</span>' : 'vol'}</td>
           </tr>`;
         }).join('') || `<tr><td colspan="7" class="empty">Geen tankbeurten in ${ui.year}.</td></tr>`}</tbody>
@@ -1549,7 +1558,7 @@ function viewRecords() {
         <div class="value" style="font-size:24px">${esc(fav.name)}</div>
         <div class="when">${fav.visits}× getankt · ${fmt.num(fav.liters)} l · gem. € ${fmt.num(fav.euros / fav.liters, 3)} per liter</div></div>` : ''}
       ${thrifty ? `<a class="panel record" href="#/rit/${thrifty.id}"><div class="label">Zuinigste rit${est.provisional ? ' (voorlopig)' : ''}</div>
-        <div class="value">${fmt.num(est.byTrip.get(thrifty.id).l100, 1)}<span class="unit">l/100 km</span></div>
+        <div class="value">${consParts(est.byTrip.get(thrifty.id).l100)[0]}<span class="unit">${consParts(est.byTrip.get(thrifty.id).l100)[1]}</span></div>
         <div class="when">${esc(cap(fmt.date(thrifty.startTime)))} · ${esc(thrifty.label ?? 'Rit')} · ${fmt.km(thrifty.distanceM)} km</div></a>` : ''}
     </div>`);
   }
