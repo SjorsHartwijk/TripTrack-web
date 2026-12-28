@@ -202,7 +202,7 @@ function addTrip(o, data) {
 
 /** A backup file (.ttbackup) or the web index (index.tte, trips without GPS points). */
 async function parseBackup(blob, onProgress) {
-  const data = { header: null, car: null, records: [], segments: [], trips: [], fuel: [] };
+  const data = { header: null, car: null, records: [], segments: [], trips: [], fuel: [], odometer: [] };
   let first = true;
   await readLines(blob, (o) => {
     if (first) {
@@ -216,11 +216,15 @@ async function parseBackup(blob, onProgress) {
       case 'record': data.records.push(o); break;
       case 'segment': data.segments.push(o); break;
       case 'fuel': data.fuel.push(o); break;
+      case 'odometer': data.odometer.push(o); break;
       case 'trip': addTrip(o, data); break;
     }
   }, onProgress);
   if (!data.header) throw new Error('Dit bestand is leeg.');
   data.trips.sort((a, b) => b.startTime - a.startTime);
+  // A backup holds the readings of every car; the web data only those of the current one.
+  const carKey = data.car ? (data.car.plate || `${data.car.brand} ${data.car.model}`).toUpperCase() : '';
+  data.odometer = data.odometer.filter((r) => !r.car || r.car === carKey).sort((a, b) => a.time - b.time);
   data.byStart = new Map(data.trips.map((t) => [t.startTime, t]));
   return data;
 }
@@ -1162,6 +1166,21 @@ function rawLiters(t, car) {
   return wheelJ / (eff * lhv) + (idleS * 0.6) / 3600 + coldStart;
 }
 
+/** Km the odometer counted on top of the recorded trips (as OdometerMath.extraKm in the app). */
+function extraKm(from, to) {
+  const r = DATA.odometer || [];
+  let sum = 0;
+  for (let i = 1; i < r.length; i++) {
+    const a = r[i - 1], b = r[i];
+    const overlap = Math.min(to, b.time) - Math.max(from, a.time);
+    if (overlap <= 0 || b.time <= a.time) continue;
+    const tracked = DATA.trips.reduce((s, t) => { const e = t.endTime ?? t.startTime; return e > a.time && e <= b.time ? s + t.distanceM / 1000 : s; }, 0);
+    const extra = b.km - a.km - tracked;
+    if (Math.abs(extra) > Math.max(5, tracked * 0.03)) sum += (extra * overlap) / (b.time - a.time);
+  }
+  return sum;
+}
+
 /** Calibrated litres, l/100 km and euros per trip id (cached per loaded data). */
 function fuelEstimates() {
   if (DATA.est) return DATA.est;
@@ -1188,9 +1207,11 @@ function fuelEstimates() {
     if (f.full === false) continue;
     if (lastFull) {
       const inTank = trips.filter((t) => { const e = t.endTime ?? t.startTime; return e > lastFull.time && e <= f.time; });
-      if (inTank.reduce((s, t) => s + t.distanceM, 0) / 1000 >= 30) {
+      const tracked = inTank.reduce((s, t) => s + t.distanceM, 0) / 1000;
+      const km = tracked + extraKm(lastFull.time, f.time);
+      if (tracked >= 30 && km >= 30) {
         measured += liters;
-        modelled += inTank.reduce((s, t) => s + rawOf(t), 0);
+        modelled += (inTank.reduce((s, t) => s + rawOf(t), 0) * km) / tracked;
       }
     }
     lastFull = f;
@@ -1321,7 +1342,7 @@ function fuelSummary(fills, trips) {
     liters += f.liters;
     if (f.full === false) continue;
     if (lastFull) {
-      const km = ends.filter(([e]) => e > lastFull.time && e <= f.time).reduce((s, [, m]) => s + m, 0) / 1000;
+      const km = ends.filter(([e]) => e > lastFull.time && e <= f.time).reduce((s, [, m]) => s + m, 0) / 1000 + extraKm(lastFull.time, f.time);
       if (km >= 30) intervals.push({ endTime: f.time, km, liters, l100: (liters / km) * 100 });
     }
     lastFull = f;
